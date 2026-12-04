@@ -420,6 +420,50 @@ class Push(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ECOM_SITE_URL": "https://site.example", "ECOM_INGEST_SECRET": "s3"}), mock.patch.object(self.m.requests, "post", return_value=Resp(code=401)):
             with self.assertRaisesRegex(ConnectorError, "401"): self.m.push("yes", shop=shop(), bill=bill())
 
+class SkipUnchanged(unittest.TestCase):
+    """Every send runs on the site's metered cloud: a round with the same data as the last accepted send is not sent."""
+    ENV = {"ECOM_SITE_URL": "https://site.example", "ECOM_INGEST_SECRET": "s3", "JINNEE_TZ": "UTC", "ECOM_SYNC_NIGHT": "23-7"}
+    NOON = 1792497600  # 2026-10-20 12:00 UTC
+    def setUp(self): self.m = load()
+    def send(self, now, env=None, resp=None):
+        with mock.patch.dict(os.environ, {**self.ENV, **(env or {})}), \
+             mock.patch.object(self.m.requests, "post", return_value=resp or Resp({"ok": True, "new_order_ids": []})) as post, \
+             mock.patch.object(self.m.time, "time", return_value=now):
+            out = self.m.push("yes", shop=shop(), bill=bill(), history="no")
+        return out, post.call_count
+    def test_same_data_is_sent_once(self):
+        self.assertEqual(self.send(self.NOON)[1], 1)
+        out, calls = self.send(self.NOON + 300)
+        self.assertEqual((calls, out["sent"], out["unchanged"]), (0, False, True))
+    def test_keepalive_after_30_minutes_by_day(self):
+        self.send(self.NOON)
+        self.assertEqual(self.send(self.NOON + 1800)[1], 1)
+    def test_night_keepalive_is_two_hours(self):
+        night = self.NOON + 12 * 3600  # 00:00
+        self.send(night)
+        self.assertEqual(self.send(night + 1800)[1], 0)
+        self.assertEqual(self.send(night + 7200)[1], 1)
+    def test_changed_data_is_sent_at_once(self):
+        self.send(self.NOON)
+        self.m._traffic = lambda shop, days: [*TRAFFIC, {"day": "2026-10-13", "sessions": 3, "visitors": 3}]
+        self.assertEqual(self.send(self.NOON + 60)[1], 1)
+    def test_failed_send_is_not_remembered(self):
+        with self.assertRaises(ConnectorError): self.send(self.NOON, resp=Resp(code=500))
+        self.assertEqual(self.send(self.NOON + 60)[1], 1)
+    def test_switch_off_sends_every_round(self):
+        self.send(self.NOON)
+        self.assertEqual(self.send(self.NOON + 60, env={"ECOM_SYNC_SKIP_UNCHANGED": "no"})[1], 1)
+    def test_fingerprint_ignores_round_timestamps(self):
+        a = {"sent_at": 1, "shopify_scopes": {"ok": True, "checked_at": "x"}, "orders": []}
+        b = {"sent_at": 2, "shopify_scopes": {"ok": True, "checked_at": "y"}, "orders": []}
+        self.assertEqual(self.m.fingerprint(a), self.m.fingerprint(b))
+        self.assertNotEqual(self.m.fingerprint(a), self.m.fingerprint({**a, "orders": [1]}))
+    def test_commands_polled_at_most_every_5_minutes(self):
+        with mock.patch.dict(os.environ, self.ENV):
+            self.assertTrue(self.m._commands_due(self.NOON))
+            self.assertFalse(self.m._commands_due(self.NOON + 120))
+            self.assertTrue(self.m._commands_due(self.NOON + 300))
+
 class OpenOrders(unittest.TestCase):
     """Live 2026-10-20: #5024 (COD, 10-11) fell out of the 7-day window on 10-18, so the site never got its delivery and invoice."""
     NOW = 1792483200  # 2026-10-20 08:00 UTC
