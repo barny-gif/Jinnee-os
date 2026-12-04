@@ -8,7 +8,7 @@ CLI: python3 connectors/shopify/ops.py list_orders --days 7
      python3 connectors/shopify/ops.py fulfill --order-id 123 --tracking 1234567890 [--confirm yes]
      python3 connectors/shopify/ops.py set_house_number --order-id 123 --house-number 12/B [--confirm yes]   (GO: edit_shopify_order)
      python3 connectors/shopify/ops.py mark_paid --order-id 123 [--confirm yes]   (COD after the GLS transfer; GO: edit_shopify_order)"""
-import os, re, sys, json, time, pathlib, importlib.util, datetime as dt
+import os, re, sys, json, time, uuid, pathlib, importlib.util, datetime as dt
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import requests
 from cbase import ConnectorError, need, run_cli
@@ -276,12 +276,13 @@ def mark_paid(order_id, confirm="no"):
 
 INV_READ = ("query($id: ID!) { productVariant(id: $id) { sku displayName inventoryItem { id inventoryLevels(first: 5) "
             "{ nodes { location { id name } quantities(names: [\"available\"]) { name quantity } } } } } }")
-INV_SET = ("mutation($input: InventorySetQuantitiesInput!) { inventorySetQuantities(input: $input) { "
-           "inventoryAdjustmentGroup { reason } userErrors { field message } } }")
+# API 2026-04+: compareQuantity became changeFromQuantity, and an idempotency key is required (@idempotent).
+INV_SET = ("mutation($input: InventorySetQuantitiesInput!, $key: String!) { inventorySetQuantities(input: $input) "
+           "@idempotent(key: $key) { inventoryAdjustmentGroup { reason } userErrors { field message } } }")
 
 def set_inventory(variant_id, quantity, confirm="no"):
     """Sets the 'available' stock of one variant to the counted quantity (stocktake), at its only location. The current value is
-    read first and sent as compareQuantity, so a sale that happens in between makes Shopify refuse the write instead of losing it.
+    read first and sent as changeFromQuantity, so a sale that happens in between makes Shopify refuse the write instead of losing it.
     Needs the write_inventory scope and a GO on an approval item. Dry run unless --confirm yes."""
     if not str(variant_id).strip().isdigit(): raise ConnectorError("[set inventory] variant_id must be the Shopify variant id (digits)")
     try: qty = int(str(quantity).strip())
@@ -297,7 +298,8 @@ def set_inventory(variant_id, quantity, confirm="no"):
     if now == qty: return {**out, "already": True, "written": False}
     if confirm != "yes": return {**out, "dry_run": True, "next": "run again with --confirm yes to set it in Shopify"}
     data = _graphql(INV_SET, {"input": {"name": "available", "reason": "correction", "quantities": [{
-        "inventoryItemId": v["inventoryItem"]["id"], "locationId": lv["location"]["id"], "quantity": qty, "compareQuantity": now}]}}, "set inventory")
+        "inventoryItemId": v["inventoryItem"]["id"], "locationId": lv["location"]["id"], "quantity": qty, "changeFromQuantity": now}]},
+        "key": str(uuid.uuid4())}, "set inventory")
     _user_errors(data.get("inventorySetQuantities"), "set inventory")
     return {**out, "written": True}
 
