@@ -20,7 +20,9 @@ Dry run by default.
 CLI: python3 connectors/ecom_sync.py push              (says what WOULD be sent: counts only)
      python3 connectors/ecom_sync.py push --history yes (dry run with the full sales history: totals per month only)
      python3 connectors/ecom_sync.py push --send yes
-     python3 connectors/ecom_sync.py loop              (push every ECOM_SYNC_SECONDS, default 60)"""
+     python3 connectors/ecom_sync.py loop              (push every ECOM_SYNC_SECONDS, default 60)
+A round whose payload equals the last one the site took is not sent (keep-alive every 30 min, at night every 2 h);
+ECOM_SYNC_SKIP_UNCHANGED=no turns that off."""
 import sys, os, re, json, math, time, pathlib, datetime as dt, importlib.util
 import requests
 HERE = pathlib.Path(__file__).resolve().parent
@@ -761,6 +763,9 @@ def push(send="no", days=DAYS, shop=None, bill=None, gls=None, history="auto"):
         return {"dry_run": True, **count, "errors": payload["errors"], "next": "run again with --send yes to send it to the site"}
     site, secret = need("ECOM_SITE_URL", "ECOM_INGEST_SECRET")
     if not site.lower().startswith("https://"): raise ConnectorError("[send to site] ECOM_SITE_URL must start with https://: customer data is not sent unencrypted")
+    fp = fingerprint(payload)
+    if _skip(fp, now):  # nothing changed since the last send: the site already has it (every send costs the site's cloud quota)
+        return {"sent": False, "unchanged": True, **count, "new_orders": 0, "errors": payload["errors"]}
     try:
         r = requests.post(site.rstrip("/") + "/api/ecom/ingest", json=payload, timeout=30, headers={"x-ecom-secret": secret})
     except requests.RequestException as e:
@@ -771,7 +776,48 @@ def push(send="no", days=DAYS, shop=None, bill=None, gls=None, history="auto"):
     try: new = len(r.json().get("new_order_ids") or [])
     except ValueError: new = None
     if (payload["sales_window"] or {}).get("full"): _history_sent(now, _history_days())  # only once the site took it
+    _sent.update(fp=fp, at=now)  # only once the site took it: a failed send is tried again next round
     return {"sent": True, **count, "new_orders": new, "errors": payload["errors"]}
+
+# Send only on change (owner, 2026-12-04: every send runs on the site's metered cloud). The work of a round (labels, drafts,
+# fulfilment, COD steps, the owner's news) runs every round as before; only the POST is left out when the payload is the same
+# as the last one the site took. A keep-alive send still goes every ECOM_SYNC_KEEPALIVE seconds (default 1800), at night
+# (ECOM_SYNC_NIGHT, default 23-7, local time) every ECOM_SYNC_NIGHT_KEEPALIVE (default 7200).
+# ECOM_SYNC_SKIP_UNCHANGED=no turns this off: then every round sends, as before.
+VOLATILE = ("sent_at",)  # changes every round without the data changing
+_sent = {"fp": None, "at": 0.0}
+
+def fingerprint(payload):
+    """A hash of what the site would store, without the per-round timestamps."""
+    import hashlib
+    data = {k: v for k, v in payload.items() if k not in VOLATILE}
+    if isinstance(data.get("shopify_scopes"), dict): data["shopify_scopes"] = {k: v for k, v in data["shopify_scopes"].items() if k != "checked_at"}
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+def _int_env(name, default):
+    try: return max(int(os.getenv(name, "").strip() or default), 0)
+    except ValueError: return default
+
+def _night(now):
+    """True inside the quiet hours ECOM_SYNC_NIGHT ("23-7"); a bad value means no night."""
+    try: start, end = (int(x) for x in (os.getenv("ECOM_SYNC_NIGHT", "").strip() or "23-7").split("-"))
+    except ValueError: return False
+    h = dt.datetime.fromtimestamp(now, dt.timezone.utc).astimezone(_tz()).hour
+    return (start <= h or h < end) if start > end else (start <= h < end)
+
+def _skip(fp, now):
+    if os.getenv("ECOM_SYNC_SKIP_UNCHANGED", "").strip().lower() == "no": return False
+    if fp != _sent["fp"]: return False
+    keep = _int_env("ECOM_SYNC_NIGHT_KEEPALIVE", 7200) if _night(now) else _int_env("ECOM_SYNC_KEEPALIVE", 1800)
+    return now - _sent["at"] < keep
+
+_commands = {"at": 0.0}
+def _commands_due(now):
+    """The site's command list is asked at most every ECOM_COMMANDS_SECONDS (default 300), at night every 1800."""
+    gap = 1800 if _night(now) else _int_env("ECOM_COMMANDS_SECONDS", 300)
+    if now - _commands["at"] < gap: return False
+    _commands["at"] = now
+    return True
 
 def loop(seconds=""):
     """Runs until stopped. A failed round is printed once per distinct reason and tried again at the next round."""
@@ -789,7 +835,7 @@ def loop(seconds=""):
             ev = (out.get("order_events") or {}).get("cod_invoice") or {}
             if ev.get("queued"): print(f"ecom sync: COD delivered, invoice question queued: {', '.join(ev['queued'])}", flush=True)
             if ev.get("issued"): print(f"ecom sync: COD delivered, invoice issued and sent: {', '.join(ev['issued'])}", flush=True)
-            if site_commands._on():  # the owner's exchange-label commands from the site (connectors/site_commands.py)
+            if site_commands._on() and _commands_due(time.time()):  # the owner's exchange-label commands from the site (connectors/site_commands.py)
                 for r in site_commands.run("yes").get("done") or []:
                     print(f"ecom sync: site command {'done' if r['ok'] else 'refused'}: {r['result']}", flush=True)
         except ConnectorError as e: note = str(e)
