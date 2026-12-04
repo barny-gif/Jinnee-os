@@ -1,4 +1,4 @@
-"""set_inventory: dry run by default, compareQuantity guard, refuses bad input and multi-location items (made-up values)."""
+"""set_inventory: dry run by default, changeFromQuantity guard + idempotency key (API 2026-04+), refuses bad input and multi-location items (made-up values)."""
 import sys, pathlib, unittest
 from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -30,8 +30,11 @@ class SetInventoryTest(unittest.TestCase):
             out = ops.set_inventory("1001", 14, confirm="yes")
         self.assertTrue(out["written"])
         q = sent["input"]["quantities"][0]
-        self.assertEqual((q["quantity"], q["compareQuantity"]), (14, 21))
+        self.assertEqual((q["quantity"], q["changeFromQuantity"]), (14, 21))
+        self.assertNotIn("compareQuantity", q)
         self.assertEqual(sent["input"]["name"], "available")
+        self.assertTrue(sent["key"])
+        self.assertIn("@idempotent(key: $key)", ops.INV_SET)
 
     def test_same_value_is_not_written(self):
         with mock.patch.object(ops, "_graphql", return_value=variant(ONE)):
