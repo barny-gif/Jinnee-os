@@ -274,7 +274,34 @@ def mark_paid(order_id, confirm="no"):
     _user_errors(p, "mark paid")
     return {**out, "written": True, "status": ((p.get("order") or {}).get("displayFinancialStatus") or "").lower()}
 
+INV_READ = ("query($id: ID!) { productVariant(id: $id) { sku displayName inventoryItem { id inventoryLevels(first: 5) "
+            "{ nodes { location { id name } quantities(names: [\"available\"]) { name quantity } } } } } }")
+INV_SET = ("mutation($input: InventorySetQuantitiesInput!) { inventorySetQuantities(input: $input) { "
+           "inventoryAdjustmentGroup { reason } userErrors { field message } } }")
+
+def set_inventory(variant_id, quantity, confirm="no"):
+    """Sets the 'available' stock of one variant to the counted quantity (stocktake), at its only location. The current value is
+    read first and sent as compareQuantity, so a sale that happens in between makes Shopify refuse the write instead of losing it.
+    Needs the write_inventory scope and a GO on an approval item. Dry run unless --confirm yes."""
+    if not str(variant_id).strip().isdigit(): raise ConnectorError("[set inventory] variant_id must be the Shopify variant id (digits)")
+    try: qty = int(str(quantity).strip())
+    except ValueError: raise ConnectorError("[set inventory] quantity must be a whole number")
+    if qty < 0: raise ConnectorError("[set inventory] quantity cannot be negative")
+    v = (_graphql(INV_READ, {"id": f"gid://shopify/ProductVariant/{int(variant_id)}"}, "set inventory: read") or {}).get("productVariant")
+    if not v: raise ConnectorError(f"[set inventory] variant {variant_id} not found")
+    levels = ((v.get("inventoryItem") or {}).get("inventoryLevels") or {}).get("nodes") or []
+    if len(levels) != 1: raise ConnectorError(f"[set inventory] {v.get('displayName')}: {len(levels)} locations, expected exactly 1; nothing is written")
+    lv = levels[0]
+    now = next((q.get("quantity") for q in lv.get("quantities") or [] if q.get("name") == "available"), None)
+    out = {"variant": v.get("displayName"), "sku": v.get("sku"), "location": (lv.get("location") or {}).get("name"), "now": now, "set_to": qty}
+    if now == qty: return {**out, "already": True, "written": False}
+    if confirm != "yes": return {**out, "dry_run": True, "next": "run again with --confirm yes to set it in Shopify"}
+    data = _graphql(INV_SET, {"input": {"name": "available", "reason": "correction", "quantities": [{
+        "inventoryItemId": v["inventoryItem"]["id"], "locationId": lv["location"]["id"], "quantity": qty, "compareQuantity": now}]}}, "set inventory")
+    _user_errors(data.get("inventorySetQuantities"), "set inventory")
+    return {**out, "written": True}
+
 OPS = {"list_orders": list_orders, "get_order": get_order, "list_products": list_products, "get_product": get_product,
        "scopes": scopes, "sessions": sessions, "open_count": open_count, "fulfill": fulfill,
-       "set_house_number": set_house_number, "mark_paid": mark_paid}
+       "set_house_number": set_house_number, "mark_paid": mark_paid, "set_inventory": set_inventory}
 if __name__ == "__main__": sys.exit(run_cli(OPS))
