@@ -42,6 +42,16 @@ def delete_labels(parcel_ids):
     if errs: raise ConnectorError("MyGLS: " + "; ".join(f"{e.get('ErrorCode')}: {e.get('ErrorDescription')}" for e in errs))
     return True
 
+def label_pdf(parcel_id):
+    """Thermo label PDF (85x85 mm) of ONE prepared parcel, as bytes. MyGLS gives a label only once: the call marks the parcel
+    printed, and a parcel already printed answers error 18 ('Parcel label is already generated')."""
+    data = _post("GetPrintedLabels", {"ParcelIdList": [int(parcel_id)], "PrintPosition": 1, "ShowPrintDialog": False, "TypeOfPrinter": "Thermo"})
+    errs = data.get("GetPrintedLabelsErrorList") or []
+    if errs: raise ConnectorError("[GLS label pdf] MyGLS: " + "; ".join(f"{e.get('ErrorCode')}: {e.get('ErrorDescription')}" for e in errs))
+    raw = data.get("Labels")
+    if not raw: raise ConnectorError("[GLS label pdf] MyGLS sent no label")
+    return bytes(raw) if isinstance(raw, list) else __import__("base64").b64decode(raw)
+
 def _date(v):
     """MyGLS dates are .NET JSON dates ('/Date(1791963038000+0200)/'): the number is UTC milliseconds. → ISO 8601 UTC, or None."""
     m = re.search(r"/Date\((-?\d+)", v or "")
