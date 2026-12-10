@@ -31,6 +31,7 @@ from cbase import ConnectorError, need, run_cli, setting
 import business
 import order_checks
 import order_auto
+import label_print
 import complaints
 import cod_paid
 import cod_invoice_paid
@@ -600,6 +601,8 @@ def build(days=DAYS, shop=None, bill=None, now=None, gls=None, act=False, histor
     auto = order_auto.run(raw, now, act=act, uploaded=_uploaded())
     auto_err = "; ".join(dict.fromkeys(auto["errors"])) or None
     uploaded = _uploaded()  # read again: the automatic upload may have just added an order
+    # Big-print label for the site's print button (GLS_BIG_LABEL=yes, off by default): real rounds only
+    big = label_print.run(uploaded, now) if act else {"enabled": label_print._on(), "made": [], "sent": [], "skipped": [], "errors": []}
     shipping, gls_err = _shipping(uploaded, gls, now)
     fulfilled, fulfill_errs, fulfilled_now = _fulfillments(every, shipping, shop, now, act)  # an older open order may still be picked up; the switch-on moment still limits it
     fulfill_err = "; ".join(dict.fromkeys(fulfill_errs)) or None
@@ -660,6 +663,7 @@ def build(days=DAYS, shop=None, bill=None, now=None, gls=None, act=False, histor
             "cod_paid": cod,  # order numbers and amounts only: ready, queued approval id, marked, mismatches
             "cod_invoice_paid": cod_inv,  # invoice and order numbers and amounts only; for the log, not the site
             "order_events": events,  # for the log only (popped in push): news keys and the COD invoice step, order numbers only
+            "label_big": big,  # popped in push(): for the log only
             "order_auto": auto,  # order numbers and field names only: what got a label / draft this round and what is held
             "billing": billing,  # the Payments tab; None = Billingo did not answer, the site keeps what it has
             # the last days' orders, plus any older one (up to OPEN_DAYS) that is still open; a closed older order keeps its last state on the site
@@ -740,6 +744,7 @@ def push(send="no", days=DAYS, shop=None, bill=None, gls=None, history="auto"):
                          "late": c.get("late", []), "note": c["note"]}
     ci = payload.pop("cod_invoice_paid", None)  # for the log only: the site's payload stays as it was
     if ci: count["cod_invoice_paid"] = {k: ci[k] for k in ("mode", "ready", "queued", "marked", "mismatch", "unclear", "note")}
+    count["label_big"] = payload.pop("label_big", None)  # for the log only: the site's payload stays as it was
     ev = payload.pop("order_events")  # for the log only: the site's payload stays as it was
     count["order_events"] = {"news": ev["news"], "cod_invoice": {k: v for k, v in ev["invoice"].items() if k != "errors"}}
     b = payload["billing"]
