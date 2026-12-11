@@ -619,7 +619,7 @@ class AgentFailures(Bridge):
         self.assertEqual((self.beat()["state"], self.beat()["note"]), ("ok", "replied"))
         args = (self.root / "args.txt").read_text(encoding="utf-8")
         for needed in ("Bash(python3 core/approvals.py *)", "Bash(python3 core/autonomy.py *)", "Edit(brain/approvals.json)",
-                       "Edit(brain/autonomy_config.json)", "--disallowedTools", "acceptEdits"):
+                       "Edit(brain/autonomy_config.json)", "--disallowedTools", "acceptEdits", "mcp__claude_ai_Lovable__query_database"):
             self.assertIn(needed, args)
         self.assertIn(f"DECIDED, take it now with `consume {a}`", args)  # the prompt carries what is open
         self.assertIn("spend_money: level 0 (forbidden, locked at max 0)", args)
@@ -721,7 +721,7 @@ class ScheduledRuns(Bridge):
         denied = args.split("--disallowedTools\n", 1)[1].split("--append-system-prompt\n", 1)[0].splitlines()
         for tool in ("Edit(brain/**)", "Edit(handoffs/**)", "Bash(python3 core/approvals.py *)", "Bash(python3 connectors/*)"):
             self.assertIn(tool, allowed)
-        self.assertFalse([t for t in allowed if any(x in t for x in ("forge_git", "Lovable__send_message", "-m unittest"))])
+        self.assertFalse([t for t in allowed if any(x in t for x in ("forge_git", "Lovable__send_message", "Lovable__query_database", "-m unittest"))])
         for tool in ("Bash(python3 core/approvals.py consume *)", "Bash(python3 core/autonomy.py apply *)", "Edit(brain/approvals.json)",
                      "Edit(brain/schedule_state.json)"):
             self.assertIn(tool, denied)
