@@ -38,6 +38,7 @@ import cod_invoice_paid
 import gls_ledger
 import order_events
 import site_commands
+import bill_watch
 LEDGER_EVERY = 3600  # seconds between two reads of the carrier's mails
 _ledger_try = {"at": 0.0}
 
@@ -129,7 +130,8 @@ def _highlights():
     except FileNotFoundError: return []
     if not isinstance(d, dict): raise ConnectorError("[highlights] brain/highlights.json is not an object")
     return [{"id": k, "order_name": v.get("order_name"), "title": v.get("title"), "note": v.get("note"), "trigger": v.get("trigger"),
-             "complaint_id": v.get("complaint_id"), "created_on": v.get("created"), "done": bool(v.get("done"))}
+             "complaint_id": v.get("complaint_id"), "created_on": v.get("created"), "done": bool(v.get("done")),
+             "owner_only": bool(v.get("owner_only"))}  # the owner's private bill (connectors/bill_watch.py): the partner never sees it
             for k, v in d.items() if isinstance(v, dict)]
 
 def _invoices(bill, days, now):
@@ -840,6 +842,9 @@ def loop(seconds=""):
             ev = (out.get("order_events") or {}).get("cod_invoice") or {}
             if ev.get("queued"): print(f"ecom sync: COD delivered, invoice question queued: {', '.join(ev['queued'])}", flush=True)
             if ev.get("issued"): print(f"ecom sync: COD delivered, invoice issued and sent: {', '.join(ev['issued'])}", flush=True)
+            if bill_watch.due(dt.datetime.now(_tz())):  # unpaid bills and failed charges, twice a day (BILL_WATCH_HOURS)
+                bw = bill_watch.run("yes")
+                print(f"ecom sync: invoice watch: {len(bw['new'])} new" + (f"; {'; '.join(bw['errors'])}" if bw["errors"] else ""), flush=True)
             if site_commands._on() and _commands_due(time.time()):  # the owner's exchange-label commands from the site (connectors/site_commands.py)
                 for r in site_commands.run("yes").get("done") or []:
                     print(f"ecom sync: site command {'done' if r['ok'] else 'refused'}: {r['result']}", flush=True)
