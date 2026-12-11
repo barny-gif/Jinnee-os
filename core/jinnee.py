@@ -44,7 +44,11 @@ TOOLS = [f"Bash({py} core/{prog}.py *)" for prog in ("approvals", "autonomy", "h
 # agent files require the owner's yes on the exact prompt first. respond_to_approval stays with the owner.
 # get_file_upload_url: the attachments of an approved prompt (e.g. catalogue images); the file itself goes up through
 # connectors/lovable_upload.py, which only takes files from handoffs/.
-TOOLS += [f"mcp__claude_ai_Lovable__{t}" for t in ("list_workspaces", "list_projects", "get_project", "list_files", "read_file", "list_edits", "get_diff", "send_message", "get_message", "get_file_upload_url")]
+TOOLS += [f"mcp__claude_ai_Lovable__{t}" for t in ("list_workspaces", "list_projects", "get_project", "list_files", "read_file", "list_edits", "get_diff", "send_message", "get_message", "get_file_upload_url",
+                                                    "list_source_code_files", "read_source_code_file", "grep_source_code_files")]
+# query_database: the site's own data (e.g. a changed monthly fee or sale price on the cost page), at the owner's request.
+# Owner runs only: a scheduled run never gets it (it writes production data and spends no credits, but nobody is watching).
+TOOLS += ["mcp__claude_ai_Lovable__query_database"]
 # Shopify through the owner's claude.ai connector: the shop's catalogue, stock and sales numbers only. Orders and customers
 # (names, addresses, e-mails) are deliberately NOT here: they stay behind connectors/shopify, which shows order numbers only.
 TOOLS += [f"mcp__claude_ai_Shopify__{t}" for t in ("get-shop-info", "search_products", "get-product", "get-inventory-levels", "run-analytics-query", "search_collections", "get-collection")]
@@ -85,7 +89,7 @@ GUARDED += [f"Bash({py} core/memory.py compact{rest})" for py in ("python3", "py
 # A scheduled run (core/scheduler.py) has nobody watching it. It gets less: no building (Lovable, git, tests), writing only
 # in brain/ and handoffs/ (dontAsk refuses everything not allowed here), and JINNEE_UNATTENDED=1, with which the connectors
 # refuse every outgoing step and approvals.py refuses to hand out a decision.
-SCHEDULED_TOOLS = [t for t in TOOLS if not any(x in t for x in ("forge_git", "-m unittest", "Lovable__send_message", "Lovable__get_message", "Lovable__get_file_upload_url", "Gmail__create_draft", "Google_Drive__create_file"))
+SCHEDULED_TOOLS = [t for t in TOOLS if not any(x in t for x in ("forge_git", "-m unittest", "Lovable__send_message", "Lovable__get_message", "Lovable__get_file_upload_url", "Lovable__query_database", "Gmail__create_draft", "Google_Drive__create_file"))
                    and t not in DESIGN_TOOLS]  # building and checking UI is the owner's run, never a scheduled one
 SCHEDULED_TOOLS += ["Edit(brain/**)", "Edit(handoffs/**)"]
 # company.md holds only the owner's own statements: a run nobody watches reads it, never changes it. (An Edit rule covers every
