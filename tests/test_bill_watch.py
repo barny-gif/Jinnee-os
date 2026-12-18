@@ -29,6 +29,44 @@ class Mail(unittest.TestCase):
         self.assertTrue(out[0]["owner_only"])
 
 
+class Platform(unittest.TestCase):
+    """Made-up sender domain (platform.example) stands in for the platform's real mail domain."""
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"PLATFORM_WATCH_SENDERS": "platform.example"}); self.env.start()
+
+    def tearDown(self): self.env.stop()
+
+    def test_default_senders_cover_the_platform_mail_domain(self):
+        self.assertIn("facebookmail.com", bw.PLATFORM_SENDERS)
+
+    def test_restricted_ad_account_found(self):
+        msgs = [{"from": "Meta for Business <notification@platform.example>", "subject": "Your ad account 123456 is restricted"}]
+        out = bw.from_platform(msgs, TODAY)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0]["id"].startswith("bill:platform:"))
+        self.assertEqual(out[0]["title"], "Meta for Business: Your ad account 123456 is restricted")
+        self.assertEqual(out[0]["trigger"], "platform_mail"); self.assertFalse(out[0]["owner_only"])
+
+    def test_hungarian_subject_matches_without_accents(self):
+        msgs = [{"from": "Meta <x@platform.example>", "subject": "Hirdetesi fiok: ELLENORZES szukseges"}]
+        self.assertEqual(len(bw.from_platform(msgs, TODAY)), 1)
+
+    def test_security_and_login_noise_skipped(self):
+        msgs = [{"from": "Facebook <security@platform.example>", "subject": "Verify your new passkey"},
+                {"from": "Facebook <security@platform.example>", "subject": "Speciális védelem: ellenőrizd a fiókod"},
+                {"from": "Facebook <security@platform.example>", "subject": "Your login code 123456 – verify it's you"}]
+        self.assertEqual(bw.from_platform(msgs, TODAY), [])
+
+    def test_other_sender_ignored(self):
+        msgs = [{"from": "Example Tool <hello@tool.example>", "subject": "Please verify your account"}]
+        self.assertEqual(bw.from_platform(msgs, TODAY), [])
+
+    def test_same_subject_different_numbers_once(self):
+        msgs = [{"from": "Meta <a@platform.example>", "subject": "Payment failed for ad account 111"},
+                {"from": "Meta <a@platform.example>", "subject": "Payment failed for ad account 222"}]
+        self.assertEqual(len(bw.from_platform(msgs, TODAY)), 1)
+
+
 class Carrier(unittest.TestCase):
     def test_past_due_and_not_covered(self):
         bal = {"must_pay": 500, "open_invoices": [{"invoice": "HU00000001", "open": 1234.0, "due": "2026-03-01", "reminded": False},
@@ -90,6 +128,22 @@ class Run(unittest.TestCase):
         self.assertEqual(len(json.loads((self.tmp / "highlights.json").read_text())), 1)
         notes = json.loads((self.tmp / "notices.json").read_text())["items"]
         self.assertEqual(len(notes), 1)
+
+    def _platform_src(self):
+        msgs = [{"from": "Meta <n@platform.example>", "subject": "Ad account restricted: verification needed"}]
+        return {"mail": lambda t: ([], []), "carrier": lambda: {}, "billingo": lambda: [], "platform": lambda t: (msgs, [])}
+
+    def test_platform_finding_written_once_with_one_notice(self):
+        with mock.patch.dict(os.environ, {"PLATFORM_WATCH_SENDERS": "platform.example"}):
+            first = bw.run("yes", TODAY, self._platform_src())
+            self.assertEqual(len(first["new"]), 1); self.assertTrue(first["new"][0].startswith("bill:platform:"))
+            self.assertEqual(bw.run("yes", TODAY, self._platform_src())["new"], [])
+        self.assertEqual(len(json.loads((self.tmp / "notices.json").read_text())["items"]), 1)
+
+    def test_platform_off_switch(self):
+        with mock.patch.dict(os.environ, {"PLATFORM_WATCH": "off", "PLATFORM_WATCH_SENDERS": "platform.example"}):
+            out = bw.run("no", TODAY, self._platform_src())
+        self.assertEqual(out["found"], 0); self.assertEqual(out["new"], [])
 
     def test_due_once_per_slot_and_off_switch(self):
         with mock.patch.dict(os.environ, {"BILL_WATCH_HOURS": "8,16"}):
